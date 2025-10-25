@@ -6,7 +6,7 @@ from typing import Optional
 from ..storage.repository import ItemRepository
 from ..storage.database import DatabaseManager
 from ..utils.exceptions import InventoryError, ValidationError, StorageError, CommandError
-from ..utils.config import get_database_path
+from ..utils.config import get_database_path, get_config
 from ..utils.formatters import (
     TableFormatter, 
     format_success_message, 
@@ -18,15 +18,20 @@ from ..utils.formatters import (
 )
 
 
-@click.group()
-@click.version_option(version="0.1.0")
+@click.group(invoke_without_command=True)
+@click.version_option(version="0.1.0", prog_name="Home Inventory CLI")
 @click.option(
     '--db-path',
     type=click.Path(),
     help='Path to the inventory database file'
 )
+@click.option(
+    '--config-check',
+    is_flag=True,
+    help='Validate configuration and exit'
+)
 @click.pass_context
-def cli(ctx: click.Context, db_path: Optional[str]):
+def cli(ctx: click.Context, db_path: Optional[str], config_check: bool):
     """Home Inventory Management CLI
 
     A simple command-line tool for managing household inventory items.
@@ -38,18 +43,50 @@ def cli(ctx: click.Context, db_path: Optional[str]):
         inventory search "laptop"
     
     \b
+    Configuration:
+        The application uses environment variables for configuration:
+        - INVENTORY_DB_PATH: Custom database file path
+        - INVENTORY_DATA_DIR: Custom data directory
+        - INVENTORY_LOG_LEVEL: Logging level (DEBUG, INFO, WARNING, ERROR)
+        - INVENTORY_MAX_RESULTS: Maximum search results (default: 100)
+    
+    \b
     The inventory data is stored in a SQLite database. By default, the database
     is created at ~/.local/share/inventory/inventory.db, but you can specify
-    a custom path using the --db-path option.
+    a custom path using the --db-path option or INVENTORY_DB_PATH environment variable.
     """
     # Ensure context object exists
     ctx.ensure_object(dict)
     
+    # Get configuration instance
+    config = get_config()
+    
+    # Handle configuration check (before command processing)
+    if config_check:
+        if config.validate_configuration():
+            click.echo("✓ Configuration is valid")
+            click.echo(f"Database path: {config.database_path}")
+            click.echo(f"Log level: {config.log_level}")
+            click.echo(f"Max search results: {config.max_search_results}")
+        else:
+            click.echo("✗ Configuration validation failed", err=True)
+        ctx.exit(0 if config.validate_configuration() else 1)
+    
+    # If no command is provided and no config check, show help
+    if ctx.invoked_subcommand is None:
+        click.echo(ctx.get_help())
+        ctx.exit(0)
+    
     # Initialize database path
     if db_path:
+        from pathlib import Path
+        config.set_database_path(Path(db_path))
         ctx.obj['db_path'] = db_path
     else:
-        ctx.obj['db_path'] = get_database_path()
+        ctx.obj['db_path'] = str(config.database_path)
+    
+    # Store config in context for commands to use
+    ctx.obj['config'] = config
     
     # Initialize repository
     try:

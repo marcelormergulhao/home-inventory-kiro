@@ -1,7 +1,13 @@
 # Development dependencies
 pytest>=6.0.0
-pytest-cov
-black
-flake8
-mypy
-types-click
+pytest-cov>=4.0.0
+pytest-mock>=3.10.0
+black>=22.0.0
+flake8>=5.0.0
+mypy>=1.0.0
+isort>=5.10.0
+pre-commit>=2.20.0
+types-click>=7.1.0
+
+# Core dependencies (for development)
+-r requirements.txt
