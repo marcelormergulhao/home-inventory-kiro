@@ -5,8 +5,17 @@ from typing import Optional
 
 from ..storage.repository import ItemRepository
 from ..storage.database import DatabaseManager
-from ..utils.exceptions import InventoryError, ValidationError, StorageError
+from ..utils.exceptions import InventoryError, ValidationError, StorageError, CommandError
 from ..utils.config import get_database_path
+from ..utils.formatters import (
+    TableFormatter, 
+    format_success_message, 
+    format_count_message,
+    format_empty_inventory_message,
+    format_no_search_results_message,
+    format_error_message,
+    format_help_suggestion
+)
 
 
 @click.group()
@@ -47,20 +56,28 @@ def cli(ctx: click.Context, db_path: Optional[str]):
         db_manager = DatabaseManager(ctx.obj['db_path'])
         ctx.obj['repository'] = ItemRepository(db_manager)
     except Exception as e:
-        click.echo(f"Error: Failed to initialize database: {e}", err=True)
+        # Create a storage error for better error handling
+        storage_error = StorageError(
+            "Failed to initialize database",
+            operation="initialize",
+            details=str(e),
+            db_path=ctx.obj['db_path']
+        )
+        error_msg = format_error_message(storage_error, show_details=True)
+        click.echo(error_msg, err=True)
         ctx.exit(1)
 
 
-def handle_inventory_error(error: Exception) -> None:
+def handle_inventory_error(error: Exception, command: str = None) -> None:
     """Handle inventory-related errors with user-friendly messages"""
-    if isinstance(error, ValidationError):
-        click.echo(f"Validation Error: {error.get_user_friendly_message()}", err=True)
-    elif isinstance(error, StorageError):
-        click.echo(f"Storage Error: {error.get_user_friendly_message()}", err=True)
-    elif isinstance(error, InventoryError):
-        click.echo(f"Error: {error.get_user_friendly_message()}", err=True)
-    else:
-        click.echo(f"Unexpected error: {error}", err=True)
+    # Format the error message
+    error_msg = format_error_message(error, show_details=True)
+    click.echo(error_msg, err=True)
+    
+    # Add command-specific help suggestion for certain errors
+    if isinstance(error, (ValidationError, InventoryError)):
+        help_msg = format_help_suggestion(command)
+        click.echo(f"\n{help_msg}", err=True)
 
 
 @cli.command()
@@ -88,6 +105,31 @@ def add(ctx: click.Context, name: str, description: Optional[str], quantity: int
         inventory add "Phone" -d "iPhone 13" -q 1
     """
     try:
+        # Validate input parameters
+        if not name or not name.strip():
+            raise ValidationError(
+                "Item name cannot be empty",
+                field="name",
+                value=name,
+                suggestion="Please provide a descriptive name for the item"
+            )
+        
+        if len(name.strip()) > 255:
+            raise ValidationError(
+                "Item name is too long",
+                field="name", 
+                value=name,
+                suggestion="Please use a shorter name (maximum 255 characters)"
+            )
+        
+        if description and len(description.strip()) > 1000:
+            raise ValidationError(
+                "Item description is too long",
+                field="description",
+                value=description,
+                suggestion="Please use a shorter description (maximum 1000 characters)"
+            )
+        
         # Import Item here to avoid circular imports
         from ..models.item import Item
         
@@ -104,15 +146,12 @@ def add(ctx: click.Context, name: str, description: Optional[str], quantity: int
         # Save item
         created_item = repository.create(item)
         
-        # Success message
-        click.echo(f"✓ Added item: {created_item.name}")
-        if created_item.description:
-            click.echo(f"  Description: {created_item.description}")
-        click.echo(f"  Quantity: {created_item.quantity}")
-        click.echo(f"  ID: {created_item.id}")
+        # Success message using formatter
+        success_msg = format_success_message("Added", created_item)
+        click.echo(success_msg)
         
     except Exception as e:
-        handle_inventory_error(e)
+        handle_inventory_error(e, "add")
         ctx.exit(1)
 
 
@@ -136,28 +175,19 @@ def list(ctx: click.Context):
         items = repository.list_all()
         
         if not items:
-            click.echo("Your inventory is empty.")
-            click.echo("Use 'inventory add <name>' to add your first item.")
+            click.echo(format_empty_inventory_message())
             return
         
-        # Display header
-        click.echo(f"Found {len(items)} item(s) in your inventory:\n")
+        # Display items using table formatter
+        formatter = TableFormatter()
+        count_msg = format_count_message(len(items), "item")
+        title = f"{count_msg}\n"
         
-        # Display items
-        for i, item in enumerate(items, 1):
-            click.echo(f"{i}. {item.name}")
-            if item.description:
-                click.echo(f"   Description: {item.description}")
-            click.echo(f"   Quantity: {item.quantity}")
-            click.echo(f"   Added: {item.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
-            if item.updated_at != item.created_at:
-                click.echo(f"   Updated: {item.updated_at.strftime('%Y-%m-%d %H:%M:%S')}")
-            click.echo(f"   ID: {item.id}")
-            if i < len(items):  # Don't add extra line after last item
-                click.echo()
+        formatted_output = formatter.format_items(items, title)
+        click.echo(formatted_output)
         
     except Exception as e:
-        handle_inventory_error(e)
+        handle_inventory_error(e, "list")
         ctx.exit(1)
 
 
@@ -177,35 +207,43 @@ def search(ctx: click.Context, query: str):
         inventory search "phone"
     """
     try:
+        # Validate search query
+        if not query or not query.strip():
+            raise ValidationError(
+                "Search query cannot be empty",
+                field="query",
+                value=query,
+                suggestion="Please provide a search term to look for items"
+            )
+        
+        if len(query.strip()) > 100:
+            raise ValidationError(
+                "Search query is too long",
+                field="query",
+                value=query,
+                suggestion="Please use a shorter search term (maximum 100 characters)"
+            )
+        
         # Get repository from context
         repository = ctx.obj['repository']
         
         # Perform search
-        items = repository.search(query)
+        items = repository.search(query.strip())
         
         if not items:
-            click.echo(f"No items found matching '{query}'.")
-            click.echo("Try a different search term or use 'inventory list' to see all items.")
+            click.echo(format_no_search_results_message(query))
             return
         
-        # Display header
-        click.echo(f"Found {len(items)} item(s) matching '{query}':\n")
+        # Display search results using table formatter
+        formatter = TableFormatter()
+        count_msg = format_count_message(len(items), "item")
+        title = f"{count_msg} matching '{query}':\n"
         
-        # Display items (same format as list command)
-        for i, item in enumerate(items, 1):
-            click.echo(f"{i}. {item.name}")
-            if item.description:
-                click.echo(f"   Description: {item.description}")
-            click.echo(f"   Quantity: {item.quantity}")
-            click.echo(f"   Added: {item.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
-            if item.updated_at != item.created_at:
-                click.echo(f"   Updated: {item.updated_at.strftime('%Y-%m-%d %H:%M:%S')}")
-            click.echo(f"   ID: {item.id}")
-            if i < len(items):  # Don't add extra line after last item
-                click.echo()
+        formatted_output = formatter.format_items(items, title)
+        click.echo(formatted_output)
         
     except Exception as e:
-        handle_inventory_error(e)
+        handle_inventory_error(e, "search")
         ctx.exit(1)
 
 
