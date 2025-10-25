@@ -42,3 +42,12 @@ class Config:
 
 # Global configuration instance
 config = Config()
+
+
+def get_database_path() -> str:
+    """Get the default database path as a string
+    
+    Returns:
+        str: Path to the database file
+    """
+    return str(config.database_path)
